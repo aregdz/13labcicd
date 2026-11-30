@@ -1,0 +1,88 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: lab13-flags
+data:
+  flags.json: '{"new_feature": false}'
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: lab13-stable
+spec:
+  replicas: 2
+  selector:
+    matchLabels: {app: lab13, track: stable}
+  template:
+    metadata:
+      labels: {app: lab13, track: stable}
+    spec:
+      containers:
+        - name: web
+          image: lab13:stable
+          imagePullPolicy: Never
+          env:
+            - name: APP_VERSION
+              value: stable
+            - name: FLAGS_FILE
+              value: /config/flags.json
+          ports:
+            - containerPort: 8000
+          readinessProbe:
+            httpGet: {path: /health, port: 8000}
+            initialDelaySeconds: 1
+            periodSeconds: 2
+          volumeMounts:
+            - {name: flags, mountPath: /config, readOnly: true}
+      volumes:
+        - name: flags
+          configMap:
+            name: lab13-flags
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: lab13-canary
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: lab13, track: canary}
+  template:
+    metadata:
+      labels: {app: lab13, track: canary}
+    spec:
+      containers:
+        - name: web
+          image: lab13:canary
+          imagePullPolicy: Never
+          env:
+            - name: APP_VERSION
+              value: canary
+            - name: FLAGS_FILE
+              value: /config/flags.json
+          ports:
+            - containerPort: 8000
+          readinessProbe:
+            httpGet: {path: /health, port: 8000}
+            initialDelaySeconds: 1
+            periodSeconds: 2
+          volumeMounts:
+            - {name: flags, mountPath: /config, readOnly: true}
+      volumes:
+        - name: flags
+          configMap:
+            name: lab13-flags
+---
+apiVersion: v1
+kind: Service
+metadata: {name: lab13-stable}
+spec:
+  selector: {app: lab13, track: stable}
+  ports: [{port: 80, targetPort: 8000}]
+---
+apiVersion: v1
+kind: Service
+metadata: {name: lab13-canary}
+spec:
+  selector: {app: lab13, track: canary}
+  ports: [{port: 80, targetPort: 8000}]

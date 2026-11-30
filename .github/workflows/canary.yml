@@ -1,0 +1,105 @@
+name: Lab 13 - Canary Deployment and Feature Toggles
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  canary-and-toggles:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+      - name: Install Python dependencies and run 5 tests
+        run: |
+          python3 -m pip install -r requirements.txt
+          python3 -m unittest discover -s tests -v
+      - name: Create temporary Kind Kubernetes cluster
+        uses: helm/kind-action@v1.12.0
+        with:
+          cluster_name: lab13-canary
+      - name: Install Nginx Ingress Controller
+        run: |
+          helm upgrade --install ingress-nginx ingress-nginx \
+            --repo https://kubernetes.github.io/ingress-nginx \
+            --namespace ingress-nginx --create-namespace \
+            --set controller.service.type=ClusterIP \
+            --set controller.admissionWebhooks.enabled=false \
+            --wait --timeout 240s
+          kubectl get pods -n ingress-nginx
+      - name: Build Docker images and load into Kind
+        run: |
+          docker build -t lab13:stable .
+          docker build -t lab13:canary .
+          kind load docker-image lab13:stable lab13:canary --name lab13-canary
+      - name: Deploy stable and canary applications
+        run: |
+          mkdir -p reports
+          kubectl apply -f k8s/apps.yaml
+          kubectl rollout status deployment/lab13-stable --timeout=160s
+          kubectl rollout status deployment/lab13-canary --timeout=160s
+          kubectl apply -f k8s/ingress.yaml
+          kubectl get deployments,services,ingress
+          echo 'STABLE READY: 2 replicas; CANARY READY: 1 replica'
+          echo 'CANARY WEIGHT: 15'
+      - name: Port forward Nginx ingress and check health
+        run: |
+          kubectl -n ingress-nginx port-forward service/ingress-nginx-controller 18080:80 > /tmp/lab13-forward.log 2>&1 &
+          echo $! > /tmp/lab13-forward.pid
+          for i in $(seq 1 50); do
+            if curl -fsS --max-time 2 -H 'Host: lab13.local' http://127.0.0.1:18080/health; then
+              echo
+              echo 'INGRESS HEALTH PASS'
+              exit 0
+            fi
+            sleep 2
+          done
+          cat /tmp/lab13-forward.log
+          exit 1
+      - name: Verify 15 percent canary traffic
+        run: |
+          SAMPLES=200 python3 scripts/traffic.py | tee reports/canary-15.txt
+      - name: Change canary traffic weight manually to 40 percent
+        run: |
+          kubectl annotate ingress lab13-canary nginx.ingress.kubernetes.io/canary-weight='40' --overwrite
+          echo 'CANARY WEIGHT CHANGED: 15 -> 40'
+          sleep 12
+          SAMPLES=200 python3 scripts/traffic.py | tee reports/canary-40.txt
+      - name: Check that the new feature is disabled
+        run: |
+          EXPECTED_FLAG=false python3 scripts/check_flag.py
+      - name: Enable the feature without redeploying
+        run: |
+          kubectl create configmap lab13-flags \
+            --from-literal=flags.json='{"new_feature": true}' \
+            --dry-run=client -o yaml | kubectl apply -f -
+          EXPECTED_FLAG=true python3 scripts/check_flag.py
+          echo 'FEATURE ENABLED WITHOUT REDEPLOYMENT'
+      - name: Disable the feature without redeploying
+        run: |
+          kubectl create configmap lab13-flags \
+            --from-literal=flags.json='{"new_feature": false}' \
+            --dry-run=client -o yaml | kubectl apply -f -
+          EXPECTED_FLAG=false python3 scripts/check_flag.py
+          echo 'FEATURE DISABLED WITHOUT REDEPLOYMENT'
+          kubectl get deployment lab13-stable lab13-canary
+      - name: Save canary report
+        if: always()
+        run: |
+          mkdir -p reports
+          kubectl get deployments,pods,services,ingress -o wide > reports/kubernetes-status.txt 2>&1 || true
+          kubectl describe ingress lab13-canary > reports/canary-ingress.txt 2>&1 || true
+          kubectl get configmap lab13-flags -o yaml > reports/feature-flags.yaml 2>&1 || true
+          kubectl get events --sort-by=.metadata.creationTimestamp > reports/events.txt 2>&1 || true
+      - name: Upload canary results artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: canary-feature-toggles-report
+          path: reports/
+          retention-days: 7
+          if-no-files-found: warn

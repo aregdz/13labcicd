@@ -62,13 +62,13 @@ jobs:
           exit 1
       - name: Verify 15 percent canary traffic
         run: |
-          SAMPLES=200 python3 scripts/traffic.py | tee reports/canary-15.txt
+          CONFIGURED_WEIGHT=15 SAMPLES=200 python3 scripts/traffic.py | tee reports/canary-15.txt
       - name: Change canary traffic weight manually to 40 percent
         run: |
           kubectl annotate ingress lab13-canary nginx.ingress.kubernetes.io/canary-weight='40' --overwrite
           echo 'CANARY WEIGHT CHANGED: 15 -> 40'
           sleep 12
-          SAMPLES=200 python3 scripts/traffic.py | tee reports/canary-40.txt
+          CONFIGURED_WEIGHT=40 SAMPLES=200 python3 scripts/traffic.py | tee reports/canary-40.txt
       - name: Check that the new feature is disabled
         run: |
           EXPECTED_FLAG=false python3 scripts/check_flag.py

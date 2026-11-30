@@ -14,6 +14,7 @@ for n in range(requests):
     counts[body["version"]] += 1
     assert body["version"] in ("stable", "canary")
 print(f"TRAFFIC: stable={counts['stable']} canary={counts['canary']} total={requests}")
-print(f"CANARY SHARE: {counts['canary'] / requests * 100:.1f}% (configured weight is 15%)")
+weight = os.environ.get('CONFIGURED_WEIGHT', '15')
+print(f"CANARY SHARE: {counts['canary'] / requests * 100:.1f}% (configured weight is {weight}%)")
 assert counts["stable"] > 0
 assert counts["canary"] > 0
